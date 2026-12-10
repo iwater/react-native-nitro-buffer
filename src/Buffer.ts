@@ -29,6 +29,90 @@ function throwUnknownEncoding(enc: any): never {
     throw error
 }
 
+function errInvalidArgType(name: string, expected: string, actual: any): never {
+    const typeStr = actual === null ? 'null' : typeof actual === 'string' ? `type string ('${actual}')` : `type ${typeof actual}`
+    const error: any = new TypeError(`The "${name}" argument must be ${expected}. Received ${typeStr}`)
+    error.code = 'ERR_INVALID_ARG_TYPE'
+    throw error
+}
+
+function errOutOfRange(name: string, range: string, value: any): never {
+    const error: any = new RangeError(`The value of "${name}" is out of range. It must be ${range}. Received ${value}`)
+    error.code = 'ERR_OUT_OF_RANGE'
+    throw error
+}
+
+function errBufferOutOfBounds(): never {
+    const error: any = new RangeError('Attempt to access memory outside buffer bounds')
+    error.code = 'ERR_BUFFER_OUT_OF_BOUNDS'
+    throw error
+}
+
+function errInvalidArgValue(name: string, value: any): never {
+    const valStr = typeof value === 'string' ? `'${value}'` : String(value)
+    const error: any = new TypeError(`The argument '${name}' is invalid. Received ${valStr}`)
+    error.code = 'ERR_INVALID_ARG_VALUE'
+    throw error
+}
+
+function validateNumber(value: any, name: string): void {
+    if (typeof value !== 'number') {
+        errInvalidArgType(name, 'of type number', value)
+    }
+}
+
+function validateSize(size: any): number {
+    validateNumber(size, 'size')
+    if (size < 0 || size > 9007199254740991 || Number.isNaN(size)) {
+        errOutOfRange('size', '>= 0 && <= 9007199254740991', size)
+    }
+    return Math.trunc(size)
+}
+
+function validateOffset(value: any, ext: number, length: number): number {
+    validateNumber(value, 'offset')
+    if (!Number.isInteger(value)) {
+        errOutOfRange('offset', 'an integer', value)
+    }
+    const max = length - ext
+    if (max < 0) {
+        if (value < 0) errOutOfRange('offset', `>= 0 and <= ${max}`, value)
+        errBufferOutOfBounds()
+    }
+    if (value < 0 || value > max) {
+        errOutOfRange('offset', `>= 0 and <= ${max}`, value)
+    }
+    return value
+}
+
+function validateInt(value: any, name: string, min: number, max: number): number {
+    const num = +value
+    if (num < min || num > max) {
+        errOutOfRange(name, `>= ${min} and <= ${max}`, value)
+    }
+    return Number.isNaN(num) ? 0 : num
+}
+
+function validateBigInt(value: any, name: string, min: bigint, max: bigint): void {
+    if (typeof value !== 'bigint') {
+        throw new TypeError(`Cannot convert ${value} to a BigInt`)
+    }
+    if (value < min || value > max) {
+        errOutOfRange(name, `>= ${min} and <= ${max}`, value)
+    }
+}
+
+function validateByteLength(byteLength: any): number {
+    validateNumber(byteLength, 'byteLength')
+    if (!Number.isInteger(byteLength)) {
+        errOutOfRange('byteLength', 'an integer', byteLength)
+    }
+    if (byteLength < 1 || byteLength > 6) {
+        errOutOfRange('byteLength', '>= 1 and <= 6', byteLength)
+    }
+    return byteLength
+}
+
 export class Buffer extends Uint8Array {
     static poolSize = 8192
 
@@ -95,41 +179,74 @@ export class Buffer extends Uint8Array {
             return new Buffer(value, encodingOrOffset)
         }
         if (value instanceof Uint8Array) {
-            // Copy
-            const buf = new Buffer(value.length)
+            const buf = Buffer.allocUnsafe(value.length)
             buf.set(value)
             return buf
         }
-        if (value instanceof ArrayBuffer) {
-            return new Buffer(value, encodingOrOffset, length)
+        if (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
+            const byteLength = value.byteLength
+            const offset = encodingOrOffset === undefined ? 0 : Number(encodingOrOffset)
+            if (offset < 0) {
+                throw new RangeError(`Start offset ${offset} is outside the bounds of the buffer`)
+            }
+            if (offset > byteLength) {
+                const err: any = new RangeError('"offset" is outside of buffer bounds')
+                err.code = 'ERR_BUFFER_OUT_OF_BOUNDS'
+                throw err
+            }
+            const len = length === undefined ? byteLength - offset : Number(length)
+            if (len < 0 || offset + len > byteLength) {
+                const err: any = new RangeError('"length" is outside of buffer bounds')
+                err.code = 'ERR_BUFFER_OUT_OF_BOUNDS'
+                throw err
+            }
+            return new Buffer(value, offset, len)
+        }
+        if (ArrayBuffer.isView(value)) {
+            const u8 = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+            const buf = Buffer.allocUnsafe(u8.length)
+            buf.set(u8)
+            return buf
         }
         if (Array.isArray(value)) {
             return new Buffer(new Uint8Array(value).buffer)
         }
-        if (typeof value === 'object' && value !== null && value.type === 'Buffer' && Array.isArray(value.data)) {
-            return new Buffer(value.data)
+        if (typeof value === 'object' && value !== null) {
+            if (value.type === 'Buffer' && Array.isArray(value.data)) {
+                return new Buffer(new Uint8Array(value.data).buffer)
+            }
+            if (typeof value.length === 'number') {
+                return new Buffer(new Uint8Array(value).buffer)
+            }
+            if (typeof value.valueOf === 'function') {
+                const val = value.valueOf()
+                if (val !== null && val !== value) {
+                    return Buffer.from(val, encodingOrOffset, length)
+                }
+            }
         }
-        throw new TypeError('Unsupported type for Buffer.from')
+        errInvalidArgType('first', 'of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object', value)
     }
 
     static alloc(size: number, fill?: string | Buffer | number, encoding?: string): Buffer {
+        const len = validateSize(size)
         // Fast path: use Uint8Array directly to avoid Buffer constructor overhead
-        const buf = new Uint8Array(size) as unknown as Buffer
+        const buf = new Uint8Array(len) as unknown as Buffer
         Object.setPrototypeOf(buf, Buffer.prototype)
 
-        if (fill !== undefined) {
-            buf.fill(fill, encoding)
+        if (fill !== undefined && len > 0) {
+            if (typeof fill === 'string' && encoding !== undefined && typeof encoding === 'string') {
+                buf.fill(fill, 0, len, encoding)
+            } else {
+                buf.fill(fill, 0, len)
+            }
         }
         return buf
     }
 
     static allocUnsafe(size: number): Buffer {
-        // In JS, memory is always zeroed for security, so allocUnsafe is same as alloc usually.
-        // Unless we recycled buffers (not implemented).
-        // Using native allocUnsafe might give uninitialized memory, but bridge overhead (~0.05ms) 
-        // might outweight the zeroing cost (~0.02ms). 
-        // So we stick to JS native alloc for now.
-        const buf = new Uint8Array(size) as unknown as Buffer
+        const len = validateSize(size)
+        const buf = new Uint8Array(len) as unknown as Buffer
         Object.setPrototypeOf(buf, Buffer.prototype)
         return buf
     }
@@ -181,41 +298,98 @@ export class Buffer extends Uint8Array {
     }
 
     static compare(buf1: Uint8Array, buf2: Uint8Array): number {
+        if (!(buf1 instanceof Uint8Array)) {
+            errInvalidArgType('buf1', 'an instance of Buffer or Uint8Array', buf1)
+        }
+        if (!(buf2 instanceof Uint8Array)) {
+            errInvalidArgType('buf2', 'an instance of Buffer or Uint8Array', buf2)
+        }
+        if (buf1 === buf2) return 0
         return getNative().compare(buf1.buffer as ArrayBuffer, buf1.byteOffset, buf1.byteLength, buf2.buffer as ArrayBuffer, buf2.byteOffset, buf2.byteLength)
     }
 
     equals(otherBuffer: Uint8Array): boolean {
-        if (!Buffer.isBuffer(otherBuffer)) throw new TypeError('Argument must be a Buffer')
+        if (!(otherBuffer instanceof Uint8Array)) {
+            errInvalidArgType('otherBuffer', 'an instance of Buffer or Uint8Array', otherBuffer)
+        }
         if (this === otherBuffer) return true
         return Buffer.compare(this, otherBuffer) === 0
     }
 
     static copyBytesFrom(view: ArrayBufferView, offset?: number, length?: number): Buffer {
-        if (offset === undefined) offset = 0
-        if (length === undefined) length = view.byteLength - offset
-        if (offset < 0 || length < 0 || offset + length > view.byteLength) {
-            throw new RangeError('offset or length out of bounds')
+        if (!ArrayBuffer.isView(view) || view instanceof DataView) {
+            errInvalidArgType('view', 'an instance of TypedArray', view)
         }
-        const buf = Buffer.allocUnsafe(length)
-        const src = new Uint8Array(view.buffer, view.byteOffset + offset, length)
+        const bpe = (view as any).BYTES_PER_ELEMENT || 1
+        const viewLen = (view as any).length as number
+        const start = offset === undefined ? 0 : Number(offset)
+        if (start < 0 || !Number.isInteger(start)) {
+            errOutOfRange('offset', '>= 0 && <= 4294967295', offset)
+        }
+        if (start >= viewLen) return Buffer.alloc(0)
+        const avail = viewLen - start
+        let len = length === undefined ? avail : Number(length)
+        if (len < 0 || !Number.isInteger(len)) {
+            errOutOfRange('length', '>= 0 && <= 4294967295', length)
+        }
+        if (len > avail) len = avail
+        const byteLen = len * bpe
+        const buf = Buffer.allocUnsafe(byteLen)
+        const src = new Uint8Array(view.buffer, view.byteOffset + start * bpe, byteLen)
         buf.set(src)
         return buf
     }
 
     static concat(list: Uint8Array[], totalLength?: number): Buffer {
-        if (totalLength === undefined) {
-            totalLength = list.reduce((acc, curr) => acc + curr.length, 0)
+        if (!Array.isArray(list)) {
+            errInvalidArgType('list', 'an instance of Array', list)
         }
-        const buf = Buffer.allocUnsafe(totalLength!)
+        if (list.length === 0) {
+            return Buffer.alloc(0)
+        }
+        let len = 0
+        for (let i = 0; i < list.length; i++) {
+            const item = list[i]
+            if (!(item instanceof Uint8Array)) {
+                errInvalidArgType(`list[${i}]`, 'an instance of Buffer or Uint8Array', item)
+            }
+            len += item.length
+        }
+        if (totalLength !== undefined) {
+            validateNumber(totalLength, 'length')
+            if (!Number.isInteger(totalLength)) {
+                errOutOfRange('length', 'an integer', totalLength)
+            }
+            if (totalLength < 0 || totalLength > 9007199254740991) {
+                errOutOfRange('length', '>= 0 && <= 9007199254740991', totalLength)
+            }
+            len = totalLength
+        }
+        const buf = Buffer.allocUnsafe(len)
         let offset = 0
-        for (const item of list) {
-            buf.set(item, offset)
-            offset += item.length
+        for (let i = 0; i < list.length && offset < len; i++) {
+            const item = list[i]
+            const remaining = len - offset
+            if (item.length <= remaining) {
+                buf.set(item, offset)
+                offset += item.length
+            } else {
+                buf.set(item.subarray(0, remaining), offset)
+                offset = len
+            }
+        }
+        if (offset < len) {
+            buf.fill(0, offset, len)
         }
         return buf
     }
 
-    write(string: string, offset?: number, length?: number, encoding?: string): number {
+    write(string: string, offset?: any, length?: any, encoding?: any): number {
+        if (typeof string !== 'string') {
+            const err: any = new TypeError('argument must be a string')
+            err.code = 'ERR_INVALID_ARG_TYPE'
+            throw err
+        }
         // Argument handling
         if (offset === undefined) {
             offset = 0
@@ -225,12 +399,26 @@ export class Buffer extends Uint8Array {
             encoding = offset
             offset = 0
             length = this.length
-        } else if (length === undefined) {
-            length = this.length - offset
-            encoding = 'utf8'
-        } else if (encoding === undefined) {
-            encoding = 'utf8'
+        } else {
+            validateNumber(offset, 'offset')
+            if (!Number.isInteger(offset)) errOutOfRange('offset', 'an integer', offset)
+            if (offset < 0 || offset > this.length) errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
+            if (length === undefined) {
+                length = this.length - offset
+                encoding = 'utf8'
+            } else if (typeof length === 'string') {
+                encoding = length
+                length = this.length - offset
+            } else {
+                validateNumber(length, 'length')
+                if (!Number.isInteger(length)) errOutOfRange('length', 'an integer', length)
+                if (length < 0 || length > this.length) errOutOfRange('length', `>= 0 && <= ${this.length}`, length)
+                if (encoding === undefined) encoding = 'utf8'
+            }
         }
+
+        const remaining = this.length - offset
+        if (length > remaining) length = remaining
 
         // issue #3: In `write`, empty string and `null` default to utf8 (Node does not throw on
         // `write('a','')` or `write('a',0,1,null)`); only other unknown values throw (`5` / `true` / `'nope'`).
@@ -242,16 +430,18 @@ export class Buffer extends Uint8Array {
             enc = Buffer._normalizeEncoding(enc)
         }
 
+        if (length === 0) return 0
         return getNative().write(this.buffer as ArrayBuffer, string, this.byteOffset + (offset as number), length as number, enc)
     }
 
     toString(encoding?: string, start?: number, end?: number): string {
-        if (start === undefined) start = 0
-        if (end === undefined) end = this.length
-
-        if (start < 0) start = 0
-        if (end > this.length) end = this.length
-        if (start >= end) return ''
+        let s = start === undefined ? 0 : Number(start)
+        let e = end === undefined ? this.length : Number(end)
+        if (Number.isNaN(s) || s < 0) s = 0
+        else s = Math.trunc(s)
+        if (Number.isNaN(e) || e > this.length) e = this.length
+        else e = Math.trunc(e)
+        if (s >= e) return ''
 
         if (encoding === undefined) encoding = 'utf8'
         // issue #3: `toString` follows Node's `getEncoding`, where empty string is also treated as unknown
@@ -261,54 +451,83 @@ export class Buffer extends Uint8Array {
         // Thus `Buffer.alloc(0).toString('nope')` returns `''` in Node rather than throwing.
         else if (!Buffer.isEncoding(encoding)) throwUnknownEncoding(encoding)
 
-        return getNative().decode(this.buffer as ArrayBuffer, this.byteOffset + start, end - start, Buffer._normalizeEncoding(encoding))
+        return getNative().decode(this.buffer as ArrayBuffer, this.byteOffset + s, e - s, Buffer._normalizeEncoding(encoding))
     }
 
-    indexOf(value: string | number | Uint8Array, byteOffset?: number, encoding?: string): number {
+    indexOf(value: string | number | Uint8Array, byteOffset?: any, encoding?: string): number {
+        if (typeof byteOffset === 'string') {
+            encoding = byteOffset
+            byteOffset = 0
+        }
+        let offset = byteOffset === undefined ? 0 : Number(byteOffset)
+        if (Number.isNaN(offset)) offset = 0
+        else offset = Math.trunc(offset)
+        if (offset < 0) {
+            offset = this.length + offset
+            if (offset < 0) offset = 0
+        }
+
         if (typeof value === 'string') {
             // issue #3: Encoding validation only applies to string needles (Node does not throw on `indexOf(97, 0, 'nope')`);
             // string needles follow `getEncoding` where empty string is also treated as unknown.
             if (encoding !== undefined && !Buffer.isEncoding(encoding)) throwUnknownEncoding(encoding)
             const needle = Buffer.from(value, encoding)
-            return getNative().indexOfBuffer(this.buffer as ArrayBuffer, needle.buffer as ArrayBuffer, byteOffset || 0, this.length)
+            if (needle.length === 0) return Math.min(offset, this.length)
+            if (offset >= this.length) return -1
+            return getNative().indexOfBuffer(this.buffer as ArrayBuffer, needle.buffer as ArrayBuffer, offset, this.length)
         }
         if (value instanceof Uint8Array) {
-            return getNative().indexOfBuffer(this.buffer as ArrayBuffer, value.buffer as ArrayBuffer, byteOffset || 0, this.length)
+            if (value.length === 0) return Math.min(offset, this.length)
+            if (offset >= this.length) return -1
+            return getNative().indexOfBuffer(this.buffer as ArrayBuffer, value.buffer as ArrayBuffer, offset, this.length)
         }
         if (typeof value === 'number') {
-            return getNative().indexOf(this.buffer as ArrayBuffer, value, byteOffset || 0, this.length)
+            if (offset >= this.length) return -1
+            return getNative().indexOf(this.buffer as ArrayBuffer, value & 0xff, offset, this.length)
         }
-        throw new TypeError('"value" argument must be string, number or Buffer')
+        errInvalidArgType('value', 'one of type number or string or an instance of Buffer or Uint8Array', value)
     }
 
-    lastIndexOf(value: string | number | Uint8Array, byteOffset?: number, encoding?: string): number {
-        // Node.js defaults byteOffset to buf.length - 1
-        // If byteOffset is provided, it is the index to start searching backwards from.
-        // We implement this by defining a window [0, limit] where limit is calculated.
-
-        if (byteOffset === undefined || byteOffset > this.length) {
-            byteOffset = this.length
+    lastIndexOf(value: string | number | Uint8Array, byteOffset?: any, encoding?: string): number {
+        if (typeof byteOffset === 'string') {
+            encoding = byteOffset
+            byteOffset = undefined
+        }
+        let offset: number
+        if (byteOffset === undefined) {
+            offset = this.length
+        } else {
+            offset = Number(byteOffset)
+            if (Number.isNaN(offset)) {
+                offset = this.length
+            } else {
+                offset = Math.trunc(offset)
+                if (offset < 0) offset = this.length + offset
+                if (offset > this.length) offset = this.length
+            }
         }
 
         if (typeof value === 'string') {
             // issue #3: Same as `indexOf` — validates encoding only for string needles; empty string is also unknown.
             if (encoding !== undefined && !Buffer.isEncoding(encoding)) throwUnknownEncoding(encoding)
             const needle = Buffer.from(value, encoding)
-            if (needle.length === 0) return -1
-            // We search in [0, byteOffset + needle.length]. 
-            // The match must start at <= byteOffset.
-            // So the match must be fully contained in [0, byteOffset + needle.length].
-            return getNative().lastIndexOfBuffer(this.buffer as ArrayBuffer, needle.buffer as ArrayBuffer, 0, byteOffset + needle.length)
+            if (offset < 0) return -1
+            if (needle.length === 0) return Math.min(offset, this.length)
+            const limit = Math.min(this.length, offset + needle.length)
+            return getNative().lastIndexOfBuffer(this.buffer as ArrayBuffer, needle.buffer as ArrayBuffer, 0, limit)
         }
         if (value instanceof Uint8Array) {
-            if (value.length === 0) return -1
-            return getNative().lastIndexOfBuffer(this.buffer as ArrayBuffer, value.buffer as ArrayBuffer, 0, byteOffset + value.length)
+            if (offset < 0) return -1
+            if (value.length === 0) return Math.min(offset, this.length)
+            const limit = Math.min(this.length, offset + value.length)
+            return getNative().lastIndexOfBuffer(this.buffer as ArrayBuffer, value.buffer as ArrayBuffer, 0, limit)
         }
         if (typeof value === 'number') {
-            // Search in [0, byteOffset + 1]. The last byte checked is at byteOffset.
-            return getNative().lastIndexOfByte(this.buffer as ArrayBuffer, value, 0, byteOffset + 1)
+            if (offset < 0) return -1
+            const limit = Math.min(this.length, offset + 1)
+            return getNative().lastIndexOfByte(this.buffer as ArrayBuffer, value & 0xff, 0, limit)
         }
-        throw new TypeError('"value" argument must be string, number or Buffer')
+        errInvalidArgType('value', 'one of type number or string or an instance of Buffer or Uint8Array', value)
     }
 
     includes(value: string | number | Buffer | Uint8Array, byteOffset?: number, encoding?: string): boolean {
@@ -329,35 +548,70 @@ export class Buffer extends Uint8Array {
         if (offset === undefined) offset = 0
         if (end === undefined) end = this.length
 
+        offset = Number(offset)
+        end = Number(end)
+        if (Number.isNaN(offset)) offset = 0
+        if (Number.isNaN(end)) end = 0
+        if (offset < 0 || offset > this.length) {
+            errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
+        }
+        if (end < 0 || end > this.length) {
+            errOutOfRange('end', `>= 0 && <= ${this.length}`, end)
+        }
+
         const len = end - offset
         if (len <= 0) return this
 
         if (typeof value === 'number') {
-            getNative().fill(this.buffer as ArrayBuffer, value, this.byteOffset + offset, len)
+            getNative().fill(this.buffer as ArrayBuffer, value & 0xff, this.byteOffset + offset, len)
             return this
         }
 
-        let valBuf: Uint8Array
         if (typeof value === 'string') {
-            valBuf = Buffer.from(value, encoding)
-        } else if (value instanceof Uint8Array) {
-            valBuf = value
-        } else {
-            throw new TypeError('"value" argument must be string, number or Buffer')
+            if (encoding !== undefined && typeof encoding === 'string' && encoding.length > 0 && !Buffer.isEncoding(encoding)) {
+                throwUnknownEncoding(encoding)
+            }
+            const enc = (typeof encoding === 'string' && encoding.length > 0) ? Buffer._normalizeEncoding(encoding) : 'utf8'
+            const valBuf = Buffer.from(value, enc)
+            if (valBuf.length === 0) {
+                if (value.length > 0 && enc === 'hex') {
+                    errInvalidArgValue('value', value)
+                }
+                getNative().fill(this.buffer as ArrayBuffer, 0, this.byteOffset + offset, len)
+                return this
+            }
+            getNative().fillBuffer(this.buffer as ArrayBuffer, valBuf.buffer as ArrayBuffer, this.byteOffset + offset, len)
+            return this
         }
 
-        if (valBuf.length === 0) return this
+        if (value instanceof Uint8Array) {
+            if (value.length === 0) {
+                errInvalidArgValue('value', value)
+            }
+            getNative().fillBuffer(this.buffer as ArrayBuffer, value.buffer as ArrayBuffer, this.byteOffset + offset, len)
+            return this
+        }
 
-        // Native fillBuffer takes ArrayBuffer, assumes generic fill logic
-        getNative().fillBuffer(this.buffer as ArrayBuffer, valBuf.buffer as ArrayBuffer, this.byteOffset + offset, len)
+        // Node coerces other primitives (e.g. boolean true -> 1, false -> 0, null -> 0) via ToUint32 & 0xff
+        getNative().fill(this.buffer as ArrayBuffer, (Number(value) || 0) & 0xff, this.byteOffset + offset, len)
         return this
     }
 
     compare(target: Uint8Array, targetStart?: number, targetEnd?: number, sourceStart?: number, sourceEnd?: number): number {
+        if (!(target instanceof Uint8Array)) {
+            errInvalidArgType('target', 'an instance of Buffer or Uint8Array', target)
+        }
         if (targetStart === undefined) targetStart = 0
+        else if (targetStart < 0 || targetStart > target.length) errOutOfRange('targetStart', `>= 0 && <= ${target.length}`, targetStart)
         if (targetEnd === undefined) targetEnd = target.length
+        else if (targetEnd < 0 || targetEnd > target.length) errOutOfRange('targetEnd', `>= 0 && <= ${target.length}`, targetEnd)
         if (sourceStart === undefined) sourceStart = 0
+        else if (sourceStart < 0 || sourceStart > this.length) errOutOfRange('sourceStart', `>= 0 && <= ${this.length}`, sourceStart)
         if (sourceEnd === undefined) sourceEnd = this.length
+        else if (sourceEnd < 0 || sourceEnd > this.length) errOutOfRange('sourceEnd', `>= 0 && <= ${this.length}`, sourceEnd)
+
+        if (sourceStart >= sourceEnd) return targetStart >= targetEnd ? 0 : -1
+        if (targetStart >= targetEnd) return 1
 
         return getNative().compare(
             this.buffer as ArrayBuffer, this.byteOffset + sourceStart, sourceEnd - sourceStart,
@@ -401,83 +655,98 @@ export class Buffer extends Uint8Array {
     // ================== Read Methods ==================
 
     readInt8(offset: number = 0): number {
+        offset = validateOffset(offset, 1, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getInt8(offset)
     }
 
     readUInt8(offset: number = 0): number {
+        offset = validateOffset(offset, 1, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint8(offset)
     }
 
     readInt16LE(offset: number = 0): number {
+        offset = validateOffset(offset, 2, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getInt16(offset, true)
     }
 
     readInt16BE(offset: number = 0): number {
+        offset = validateOffset(offset, 2, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getInt16(offset, false)
     }
 
     readUInt16LE(offset: number = 0): number {
+        offset = validateOffset(offset, 2, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint16(offset, true)
     }
 
     readUInt16BE(offset: number = 0): number {
+        offset = validateOffset(offset, 2, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint16(offset, false)
     }
 
     readInt32LE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getInt32(offset, true)
     }
 
     readInt32BE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getInt32(offset, false)
     }
 
     readUInt32LE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint32(offset, true)
     }
 
     readUInt32BE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getUint32(offset, false)
     }
 
     readBigInt64LE(offset: number = 0): bigint {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getBigInt64(offset, true)
     }
 
     readBigInt64BE(offset: number = 0): bigint {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getBigInt64(offset, false)
     }
 
     readBigUInt64LE(offset: number = 0): bigint {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getBigUint64(offset, true)
     }
 
     readBigUInt64BE(offset: number = 0): bigint {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getBigUint64(offset, false)
     }
 
     readFloatLE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getFloat32(offset, true)
     }
 
     readFloatBE(offset: number = 0): number {
+        offset = validateOffset(offset, 4, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getFloat32(offset, false)
     }
 
     readDoubleLE(offset: number = 0): number {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getFloat64(offset, true)
     }
 
     readDoubleBE(offset: number = 0): number {
+        offset = validateOffset(offset, 8, this.length)
         return new DataView(this.buffer, this.byteOffset, this.byteLength).getFloat64(offset, false)
     }
 
     readIntLE(offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let val = this[offset]
         let mul = 1
@@ -491,11 +760,8 @@ export class Buffer extends Uint8Array {
     }
 
     readIntBE(offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = byteLength
         let mul = 1
@@ -509,11 +775,8 @@ export class Buffer extends Uint8Array {
     }
 
     readUIntLE(offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let val = this[offset]
         let mul = 1
@@ -525,11 +788,8 @@ export class Buffer extends Uint8Array {
     }
 
     readUIntBE(offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = byteLength
         let mul = 1
@@ -542,101 +802,132 @@ export class Buffer extends Uint8Array {
     // ================== Write Methods ==================
 
     writeInt8(value: number, offset: number = 0): number {
+        validateInt(value, 'value', -0x80, 0x7f)
+        offset = validateOffset(offset, 1, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setInt8(offset, value)
         return offset + 1
     }
 
     writeUInt8(value: number, offset: number = 0): number {
+        validateInt(value, 'value', 0, 0xff)
+        offset = validateOffset(offset, 1, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setUint8(offset, value)
         return offset + 1
     }
 
     writeInt16LE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', -0x8000, 0x7fff)
+        offset = validateOffset(offset, 2, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setInt16(offset, value, true)
         return offset + 2
     }
 
     writeInt16BE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', -0x8000, 0x7fff)
+        offset = validateOffset(offset, 2, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setInt16(offset, value, false)
         return offset + 2
     }
 
     writeUInt16LE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', 0, 0xffff)
+        offset = validateOffset(offset, 2, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setUint16(offset, value, true)
         return offset + 2
     }
 
     writeUInt16BE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', 0, 0xffff)
+        offset = validateOffset(offset, 2, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setUint16(offset, value, false)
         return offset + 2
     }
 
     writeInt32LE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', -0x80000000, 0x7fffffff)
+        offset = validateOffset(offset, 4, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setInt32(offset, value, true)
         return offset + 4
     }
 
     writeInt32BE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', -0x80000000, 0x7fffffff)
+        offset = validateOffset(offset, 4, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setInt32(offset, value, false)
         return offset + 4
     }
 
     writeUInt32LE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', 0, 0xffffffff)
+        offset = validateOffset(offset, 4, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setUint32(offset, value, true)
         return offset + 4
     }
 
     writeUInt32BE(value: number, offset: number = 0): number {
+        validateInt(value, 'value', 0, 0xffffffff)
+        offset = validateOffset(offset, 4, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setUint32(offset, value, false)
         return offset + 4
     }
 
     writeBigInt64LE(value: bigint, offset: number = 0): number {
+        validateBigInt(value, 'value', -(2n ** 63n), (2n ** 63n) - 1n)
+        offset = validateOffset(offset, 8, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setBigInt64(offset, value, true)
         return offset + 8
     }
 
     writeBigInt64BE(value: bigint, offset: number = 0): number {
+        validateBigInt(value, 'value', -(2n ** 63n), (2n ** 63n) - 1n)
+        offset = validateOffset(offset, 8, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setBigInt64(offset, value, false)
         return offset + 8
     }
 
     writeBigUInt64LE(value: bigint, offset: number = 0): number {
+        validateBigInt(value, 'value', 0n, (2n ** 64n) - 1n)
+        offset = validateOffset(offset, 8, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setBigUint64(offset, value, true)
         return offset + 8
     }
 
     writeBigUInt64BE(value: bigint, offset: number = 0): number {
+        validateBigInt(value, 'value', 0n, (2n ** 64n) - 1n)
+        offset = validateOffset(offset, 8, this.length)
         new DataView(this.buffer, this.byteOffset, this.byteLength).setBigUint64(offset, value, false)
         return offset + 8
     }
 
     writeFloatLE(value: number, offset: number = 0): number {
-        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat32(offset, value, true)
+        offset = validateOffset(offset, 4, this.length)
+        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat32(offset, +value, true)
         return offset + 4
     }
 
     writeFloatBE(value: number, offset: number = 0): number {
-        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat32(offset, value, false)
+        offset = validateOffset(offset, 4, this.length)
+        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat32(offset, +value, false)
         return offset + 4
     }
 
     writeDoubleLE(value: number, offset: number = 0): number {
-        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat64(offset, value, true)
+        offset = validateOffset(offset, 8, this.length)
+        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat64(offset, +value, true)
         return offset + 8
     }
 
     writeDoubleBE(value: number, offset: number = 0): number {
-        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat64(offset, value, false)
+        offset = validateOffset(offset, 8, this.length)
+        new DataView(this.buffer, this.byteOffset, this.byteLength).setFloat64(offset, +value, false)
         return offset + 8
     }
 
     writeIntLE(value: number, offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        const limit = Math.pow(2, 8 * byteLength - 1)
+        validateInt(value, 'value', -limit, limit - 1)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = 0
         let mul = 1
@@ -652,11 +943,10 @@ export class Buffer extends Uint8Array {
     }
 
     writeIntBE(value: number, offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        const limit = Math.pow(2, 8 * byteLength - 1)
+        validateInt(value, 'value', -limit, limit - 1)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = byteLength - 1
         let mul = 1
@@ -672,11 +962,9 @@ export class Buffer extends Uint8Array {
     }
 
     writeUIntLE(value: number, offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        validateInt(value, 'value', 0, Math.pow(2, 8 * byteLength) - 1)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = 0
         let mul = 1
@@ -688,11 +976,9 @@ export class Buffer extends Uint8Array {
     }
 
     writeUIntBE(value: number, offset: number, byteLength: number): number {
-        if (offset === undefined) throw new TypeError('"offset" is invalid')
-        if (byteLength > 6 || byteLength < 0) throw new RangeError('"byteLength" out of range')
-
-        offset = offset >>> 0
-        byteLength = byteLength >>> 0
+        byteLength = validateByteLength(byteLength)
+        validateInt(value, 'value', 0, Math.pow(2, 8 * byteLength) - 1)
+        offset = validateOffset(offset, byteLength, this.length)
 
         let i = byteLength - 1
         let mul = 1
@@ -702,6 +988,46 @@ export class Buffer extends Uint8Array {
         }
         return offset + byteLength
     }
+
+    // ================== Encoding Slice / Write Shortcuts ==================
+
+    utf8Slice(start?: number, end?: number): string { return this.toString('utf8', start, end) }
+    asciiSlice(start?: number, end?: number): string { return this.toString('ascii', start, end) }
+    latin1Slice(start?: number, end?: number): string { return this.toString('latin1', start, end) }
+    hexSlice(start?: number, end?: number): string { return this.toString('hex', start, end) }
+    base64Slice(start?: number, end?: number): string { return this.toString('base64', start, end) }
+    base64urlSlice(start?: number, end?: number): string { return this.toString('base64url', start, end) }
+    ucs2Slice(start?: number, end?: number): string { return this.toString('ucs2', start, end) }
+
+    utf8Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'utf8') }
+    asciiWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'ascii') }
+    latin1Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'latin1') }
+    hexWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'hex') }
+    base64Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'base64') }
+    base64urlWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'base64url') }
+    ucs2Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'ucs2') }
+
+    // ================== Lowercase Uint Aliases (Node.js) ==================
+
+    readUint8(offset?: number): number { return this.readUInt8(offset) }
+    readUint16LE(offset?: number): number { return this.readUInt16LE(offset) }
+    readUint16BE(offset?: number): number { return this.readUInt16BE(offset) }
+    readUint32LE(offset?: number): number { return this.readUInt32LE(offset) }
+    readUint32BE(offset?: number): number { return this.readUInt32BE(offset) }
+    readBigUint64LE(offset?: number): bigint { return this.readBigUInt64LE(offset) }
+    readBigUint64BE(offset?: number): bigint { return this.readBigUInt64BE(offset) }
+    readUintLE(offset: number, byteLength: number): number { return this.readUIntLE(offset, byteLength) }
+    readUintBE(offset: number, byteLength: number): number { return this.readUIntBE(offset, byteLength) }
+
+    writeUint8(value: number, offset?: number): number { return this.writeUInt8(value, offset) }
+    writeUint16LE(value: number, offset?: number): number { return this.writeUInt16LE(value, offset) }
+    writeUint16BE(value: number, offset?: number): number { return this.writeUInt16BE(value, offset) }
+    writeUint32LE(value: number, offset?: number): number { return this.writeUInt32LE(value, offset) }
+    writeUint32BE(value: number, offset?: number): number { return this.writeUInt32BE(value, offset) }
+    writeBigUint64LE(value: bigint, offset?: number): number { return this.writeBigUInt64LE(value, offset) }
+    writeBigUint64BE(value: bigint, offset?: number): number { return this.writeBigUInt64BE(value, offset) }
+    writeUintLE(value: number, offset: number, byteLength: number): number { return this.writeUIntLE(value, offset, byteLength) }
+    writeUintBE(value: number, offset: number, byteLength: number): number { return this.writeUIntBE(value, offset, byteLength) }
     // ================== Utils ==================
     toJSON(): { type: 'Buffer', data: number[] } {
         return {
@@ -793,7 +1119,11 @@ export class Buffer extends Uint8Array {
 
     swap16(): Buffer {
         const len = this.length
-        if (len % 2 !== 0) throw new RangeError('Buffer size must be a multiple of 16-bits')
+        if (len % 2 !== 0) {
+            const err: any = new RangeError('Buffer size must be a multiple of 16-bits')
+            err.code = 'ERR_INVALID_BUFFER_SIZE'
+            throw err
+        }
         for (let i = 0; i < len; i += 2) {
             const v = this[i]
             this[i] = this[i + 1]
@@ -804,7 +1134,11 @@ export class Buffer extends Uint8Array {
 
     swap32(): Buffer {
         const len = this.length
-        if (len % 4 !== 0) throw new RangeError('Buffer size must be a multiple of 32-bits')
+        if (len % 4 !== 0) {
+            const err: any = new RangeError('Buffer size must be a multiple of 32-bits')
+            err.code = 'ERR_INVALID_BUFFER_SIZE'
+            throw err
+        }
         for (let i = 0; i < len; i += 4) {
             const v0 = this[i]; const v1 = this[i + 1]; const v2 = this[i + 2]; const v3 = this[i + 3];
             this[i] = v3; this[i + 1] = v2; this[i + 2] = v1; this[i + 3] = v0;
@@ -814,7 +1148,11 @@ export class Buffer extends Uint8Array {
 
     swap64(): Buffer {
         const len = this.length
-        if (len % 8 !== 0) throw new RangeError('Buffer size must be a multiple of 64-bits')
+        if (len % 8 !== 0) {
+            const err: any = new RangeError('Buffer size must be a multiple of 64-bits')
+            err.code = 'ERR_INVALID_BUFFER_SIZE'
+            throw err
+        }
         for (let i = 0; i < len; i += 8) {
             const v0 = this[i]; const v1 = this[i + 1]; const v2 = this[i + 2]; const v3 = this[i + 3];
             const v4 = this[i + 4]; const v5 = this[i + 5]; const v6 = this[i + 6]; const v7 = this[i + 7];
@@ -825,17 +1163,19 @@ export class Buffer extends Uint8Array {
     }
 
     copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number {
-        if (!target) throw new TypeError('argument must be a Buffer')
+        if (!(target instanceof Uint8Array)) {
+            errInvalidArgType('target', 'an instance of Buffer or Uint8Array', target)
+        }
         if (targetStart === undefined) targetStart = 0
+        else if (targetStart < 0) errOutOfRange('targetStart', '>= 0', targetStart)
         if (sourceStart === undefined) sourceStart = 0
+        else if (sourceStart < 0) errOutOfRange('sourceStart', '>= 0', sourceStart)
         if (sourceEnd === undefined) sourceEnd = this.length
+        else if (sourceEnd < 0) errOutOfRange('sourceEnd', '>= 0', sourceEnd)
 
         if (targetStart >= target.length) return 0
-        if (sourceStart >= sourceEnd) return 0
-
-        if (sourceStart < 0) sourceStart = 0
+        if (sourceStart >= sourceEnd || sourceStart >= this.length) return 0
         if (sourceEnd > this.length) sourceEnd = this.length
-        if (targetStart < 0) targetStart = 0
 
         let len = sourceEnd - sourceStart
         if (target.length - targetStart < len) {

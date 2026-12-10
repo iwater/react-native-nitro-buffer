@@ -1,3 +1,4 @@
+import { Buffer } from './Buffer'
 export { Buffer } from './Buffer'
 export * from './utils'
 
@@ -10,12 +11,20 @@ export const constants = {
     MAX_STRING_LENGTH: kStringMaxLength
 }
 
-export class SlowBuffer extends Uint8Array {
-    constructor(size: number) {
-        super(size)
-        Object.setPrototypeOf(this, require('./Buffer').Buffer.prototype)
+export function SlowBuffer(length: number): Buffer {
+    if (typeof length !== 'number') {
+        const err: any = new TypeError(`The "size" argument must be of type number. Received ${length === null ? 'null' : typeof length}`)
+        err.code = 'ERR_INVALID_ARG_TYPE'
+        throw err
     }
+    if (length < 0 || length > 9007199254740991 || Number.isNaN(length)) {
+        const err: any = new RangeError(`The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received ${length}`)
+        err.code = 'ERR_OUT_OF_RANGE'
+        throw err
+    }
+    return Buffer.allocUnsafeSlow(Math.trunc(length))
 }
+SlowBuffer.prototype = Uint8Array.prototype
 
 export default {
     get Buffer() { return Buffer },
