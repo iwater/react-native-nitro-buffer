@@ -41,10 +41,14 @@
 ## 📦 安装
 
 ```bash
-npm install react-native-nitro-buffer
+npm install react-native-nitro-buffer react-native-nitro-modules
 # 或
-yarn add react-native-nitro-buffer
+yarn add react-native-nitro-buffer react-native-nitro-modules
 ```
+
+> **环境要求**：
+> - `react-native-nitro-modules` `>=0.35.0 <0.38`
+> - **iOS**：最低部署版本 `15.1`+（自动跟随 `min_ios_version_supported`）
 
 ### iOS 设置
 
@@ -86,6 +90,7 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
 ### 静态方法 (Static Methods)
 *   `Buffer.alloc(size, fill, encoding)`
 *   `Buffer.allocUnsafe(size)`
+*   `Buffer.allocUnsafeSlow(size)` / `SlowBuffer(size)`
 *   `Buffer.from(array|string|buffer)`
 *   `Buffer.byteLength(string, encoding)`
 *   `Buffer.isBuffer(obj)`
@@ -95,13 +100,13 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
 *   `Buffer.poolSize`
 
 ### 实例方法 (Instance Methods)
-*   **二进制读写 (Binary Read/Write)**:
-    *   `readInt8`, `readUInt8`, `writeInt8`, `writeUInt8`
-    *   `readInt16LE/BE`, `readUInt16LE/BE`, `writeInt16LE/BE`, `writeUInt16LE/BE`
-    *   `readInt32LE/BE`, `readUInt32LE/BE`, `writeInt32LE/BE`, `writeUInt32LE/BE`
-    *   `readBigInt64LE/BE`, `readBigUInt64LE/BE`, `writeBigInt64LE/BE`, `writeBigUInt64LE/BE`
+*   **二进制读写 (Binary Read/Write)**（同时支持 `UInt` 与小写 `Uint` 别名）：
+    *   `readInt8`, `readUInt8` / `readUint8`, `writeInt8`, `writeUInt8` / `writeUint8`
+    *   `readInt16LE/BE`, `readUInt16LE/BE` / `readUint16LE/BE`, `writeInt16LE/BE`, `writeUInt16LE/BE` / `writeUint16LE/BE`
+    *   `readInt32LE/BE`, `readUInt32LE/BE` / `readUint32LE/BE`, `writeInt32LE/BE`, `writeUInt32LE/BE` / `writeUint32LE/BE`
+    *   `readBigInt64LE/BE`, `readBigUInt64LE/BE` / `readBigUint64LE/BE`, `writeBigInt64LE/BE`, `writeBigUInt64LE/BE` / `writeBigUint64LE/BE`
     *   `readFloatLE/BE`, `readDoubleLE/BE`, `writeFloatLE/BE`, `writeDoubleLE/BE`
-    *   `readIntLE/BE`, `readUIntLE/BE`, `writeIntLE/BE`, `writeUIntLE/BE`
+    *   `readIntLE/BE`, `readUIntLE/BE` / `readUintLE/BE`, `writeIntLE/BE`, `writeUIntLE/BE` / `writeUintLE/BE`
 *   **字符串/搜索 (String/Search)**:
     *   `includes(value, byteOffset, encoding)`
     *   `indexOf(value, byteOffset, encoding)`
@@ -131,6 +136,9 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
     ```
 
 ## ⚠️ 兼容性说明
+
+### Node.js v22 错误码与参数校验
+`react-native-nitro-buffer` 已对齐 **Node.js v22** 的参数校验与错误码规范，在 `read*`/`write*`、`alloc*`、`from`、`concat`、`compare`、`copy`、`fill`、`toString`、`indexOf`/`lastIndexOf` 及 `swap16`/`32`/`64` 等方法中抛出标准的 `ERR_INVALID_ARG_TYPE`、`ERR_OUT_OF_RANGE`、`ERR_BUFFER_OUT_OF_BOUNDS` 与 `ERR_INVALID_ARG_VALUE` 错误；同时在 **Hermes** 环境下安全保护静态属性重配置。
 
 ### `toString('ascii')` 行为差异
 
