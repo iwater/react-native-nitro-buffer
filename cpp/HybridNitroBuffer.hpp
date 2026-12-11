@@ -1,5 +1,5 @@
 #pragma once
-#include "HybridNitroBufferSpec.hpp"
+#include "../nitrogen/generated/shared/c++/HybridNitroBufferSpec.hpp"
 #include <NitroModules/ArrayBuffer.hpp>
 
 namespace margelo::nitro::buffer {
