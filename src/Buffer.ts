@@ -30,7 +30,15 @@ function throwUnknownEncoding(enc: any): never {
 }
 
 function errInvalidArgType(name: string, expected: string, actual: any): never {
-    const typeStr = actual === null ? 'null' : typeof actual === 'string' ? `type string ('${actual}')` : `type ${typeof actual}`
+    const typeStr = actual === null
+        ? 'null'
+        : actual === undefined
+            ? 'undefined'
+            : typeof actual === 'string'
+                ? `type string ('${actual}')`
+                : typeof actual === 'object'
+                    ? (actual.constructor && actual.constructor.name ? `an instance of ${actual.constructor.name}` : 'an instance of Object')
+                    : `type ${typeof actual}`
     const error: any = new TypeError(`The "${name}" argument must be ${expected}. Received ${typeStr}`)
     error.code = 'ERR_INVALID_ARG_TYPE'
     throw error
@@ -98,7 +106,10 @@ function validateBigInt(value: any, name: string, min: bigint, max: bigint): voi
         throw new TypeError(`Cannot convert ${value} to a BigInt`)
     }
     if (value < min || value > max) {
-        errOutOfRange(name, `>= ${min} and <= ${max}`, value)
+        const range = min < 0n
+            ? '>= -(2n ** 63n) and <= (2n ** 63n) - 1n'
+            : '>= 0n and <= (2n ** 64n) - 1n'
+        errOutOfRange(name, range, `${value}n`)
     }
 }
 
@@ -394,7 +405,7 @@ export class Buffer extends Uint8Array {
         if (offset === undefined) {
             offset = 0
             length = this.length
-            encoding = 'utf8'
+            if (encoding === undefined) encoding = 'utf8'
         } else if (length === undefined && typeof offset === 'string') {
             encoding = offset
             offset = 0
@@ -405,7 +416,7 @@ export class Buffer extends Uint8Array {
             if (offset < 0 || offset > this.length) errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
             if (length === undefined) {
                 length = this.length - offset
-                encoding = 'utf8'
+                if (encoding === undefined) encoding = 'utf8'
             } else if (typeof length === 'string') {
                 encoding = length
                 length = this.length - offset
@@ -991,13 +1002,24 @@ export class Buffer extends Uint8Array {
 
     // ================== Encoding Slice / Write Shortcuts ==================
 
-    utf8Slice(start?: number, end?: number): string { return this.toString('utf8', start, end) }
-    asciiSlice(start?: number, end?: number): string { return this.toString('ascii', start, end) }
-    latin1Slice(start?: number, end?: number): string { return this.toString('latin1', start, end) }
-    hexSlice(start?: number, end?: number): string { return this.toString('hex', start, end) }
-    base64Slice(start?: number, end?: number): string { return this.toString('base64', start, end) }
-    base64urlSlice(start?: number, end?: number): string { return this.toString('base64url', start, end) }
-    ucs2Slice(start?: number, end?: number): string { return this.toString('ucs2', start, end) }
+    private _sliceEncoding(enc: string, start?: number, end?: number): string {
+        const s = start === undefined ? 0 : Number(start)
+        const e = end === undefined ? this.length : Number(end)
+        if (s < 0 || e < 0 || s > this.length || e > this.length) {
+            const err: any = new RangeError('Index out of range')
+            err.code = 'ERR_OUT_OF_RANGE'
+            throw err
+        }
+        return this.toString(enc, s, e)
+    }
+
+    utf8Slice(start?: number, end?: number): string { return this._sliceEncoding('utf8', start, end) }
+    asciiSlice(start?: number, end?: number): string { return this._sliceEncoding('ascii', start, end) }
+    latin1Slice(start?: number, end?: number): string { return this._sliceEncoding('latin1', start, end) }
+    hexSlice(start?: number, end?: number): string { return this._sliceEncoding('hex', start, end) }
+    base64Slice(start?: number, end?: number): string { return this._sliceEncoding('base64', start, end) }
+    base64urlSlice(start?: number, end?: number): string { return this._sliceEncoding('base64url', start, end) }
+    ucs2Slice(start?: number, end?: number): string { return this._sliceEncoding('ucs2', start, end) }
 
     utf8Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'utf8') }
     asciiWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'ascii') }
