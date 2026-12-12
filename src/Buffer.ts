@@ -38,8 +38,11 @@ function errInvalidArgType(name: string, expected: string, actual: any): never {
                 ? `type string ('${actual}')`
                 : typeof actual === 'object'
                     ? (actual.constructor && actual.constructor.name ? `an instance of ${actual.constructor.name}` : 'an instance of Object')
-                    : `type ${typeof actual}`
-    const error: any = new TypeError(`The "${name}" argument must be ${expected}. Received ${typeStr}`)
+                    : `type ${typeof actual} (${String(actual)})`
+    const msg = name === 'first'
+        ? `The first argument must be ${expected}. Received ${typeStr}`
+        : `The "${name}" argument must be ${expected}. Received ${typeStr}`
+    const error: any = new TypeError(msg)
     error.code = 'ERR_INVALID_ARG_TYPE'
     throw error
 }
@@ -101,15 +104,22 @@ function validateInt(value: any, name: string, min: number, max: number): number
     return Number.isNaN(num) ? 0 : num
 }
 
+function formatBigIntUnderscore(value: bigint): string {
+    const neg = value < 0n
+    const digits = (neg ? -value : value).toString()
+    const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '_')
+    return (neg ? '-' : '') + grouped + 'n'
+}
+
 function validateBigInt(value: any, name: string, min: bigint, max: bigint): void {
     if (typeof value !== 'bigint') {
-        throw new TypeError(`Cannot convert ${value} to a BigInt`)
+        throw new TypeError('Cannot mix BigInt and other types, use explicit conversions')
     }
     if (value < min || value > max) {
         const range = min < 0n
-            ? '>= -(2n ** 63n) and <= (2n ** 63n) - 1n'
-            : '>= 0n and <= (2n ** 64n) - 1n'
-        errOutOfRange(name, range, `${value}n`)
+            ? '>= -(2n ** 63n) and < 2n ** 63n'
+            : '>= 0n and < 2n ** 64n'
+        errOutOfRange(name, range, formatBigIntUnderscore(value))
     }
 }
 
@@ -124,7 +134,7 @@ function validateByteLength(byteLength: any): number {
     return byteLength
 }
 
-export class Buffer extends Uint8Array {
+export class BufferImpl extends Uint8Array {
     static poolSize = 8192
 
     constructor(length: number)
@@ -134,7 +144,10 @@ export class Buffer extends Uint8Array {
     constructor(arg: any, encodingOrOffset?: any, length?: any) {
         // Handling different constructor arguments roughly
         if (typeof arg === 'number') {
-            super(arg)
+            if (arg < 0 || arg > 9007199254740991 || Number.isNaN(arg)) {
+                errOutOfRange('size', '>= 0 && <= 9007199254740991', arg)
+            }
+            super(Math.trunc(arg))
         } else if (typeof arg === 'string') {
             // issue #3: Node's `fromString` validates the table only when encoding is a non-empty string;
             // non-strings (`Buffer.from('abc', 5)`) and empty strings are ignored -> default to utf8.
@@ -176,13 +189,20 @@ export class Buffer extends Uint8Array {
         } else if (typeof arg === 'object' && arg !== null && arg.type === 'Buffer' && Array.isArray(arg.data)) {
             // Buffer.from({ type: 'Buffer', data: [...] })
             super(arg.data)
-        } else {
+        } else if (typeof arg === 'object' && arg !== null) {
             super(arg)
+        } else {
+            errInvalidArgType('first', 'of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object', arg)
         }
     }
 
     get parent(): ArrayBuffer {
         return this.buffer as ArrayBuffer
+    }
+
+    static of(...items: number[]): Buffer {
+        const u8 = Uint8Array.of(...items)
+        return Buffer.from(u8)
     }
 
     static from(value: any, encodingOrOffset?: any, length?: any): Buffer {
@@ -276,11 +296,7 @@ export class Buffer extends Uint8Array {
                 return (string as any).byteLength
             }
             if (ArrayBuffer.isView(string)) return (string as ArrayBufferView).byteLength
-            const error: any = new TypeError(
-                'The "string" argument must be of type string or an instance of Buffer or ArrayBuffer'
-            )
-            error.code = 'ERR_INVALID_ARG_TYPE'
-            throw error
+            errInvalidArgType('string', 'of type string or an instance of Buffer or ArrayBuffer', string)
         }
         // Node's `byteLength` never throws on any encoding: non-strings (null / 5 / true / {})
         // and unknown strings are all counted as utf8 (in Node v22.11.0, all return `string.length`).
@@ -335,13 +351,13 @@ export class Buffer extends Uint8Array {
         const viewLen = (view as any).length as number
         const start = offset === undefined ? 0 : Number(offset)
         if (start < 0 || !Number.isInteger(start)) {
-            errOutOfRange('offset', '>= 0 && <= 4294967295', offset)
+            errOutOfRange('offset', '>= 0 && <= 9007199254740991', offset)
         }
         if (start >= viewLen) return Buffer.alloc(0)
         const avail = viewLen - start
         let len = length === undefined ? avail : Number(length)
         if (len < 0 || !Number.isInteger(len)) {
-            errOutOfRange('length', '>= 0 && <= 4294967295', length)
+            errOutOfRange('length', '>= 0 && <= 9007199254740991', length)
         }
         if (len > avail) len = avail
         const byteLen = len * bpe
@@ -396,34 +412,62 @@ export class Buffer extends Uint8Array {
     }
 
     write(string: string, offset?: any, length?: any, encoding?: any): number {
+        return this._writeImpl(string, offset, length, encoding, false)
+    }
+
+    private _writeImpl(string: string, offset?: any, length?: any, encoding?: any, isShortcut: boolean = false): number {
         if (typeof string !== 'string') {
             const err: any = new TypeError('argument must be a string')
             err.code = 'ERR_INVALID_ARG_TYPE'
             throw err
         }
+        const useIndexOutOfRange = isShortcut && (encoding === 'base64' || encoding === 'base64url' || encoding === 'hex' || encoding === 'ucs2')
         // Argument handling
         if (offset === undefined) {
             offset = 0
             length = this.length
             if (encoding === undefined) encoding = 'utf8'
-        } else if (length === undefined && typeof offset === 'string') {
+        } else if (!isShortcut && length === undefined && typeof offset === 'string') {
             encoding = offset
             offset = 0
             length = this.length
         } else {
             validateNumber(offset, 'offset')
-            if (!Number.isInteger(offset)) errOutOfRange('offset', 'an integer', offset)
-            if (offset < 0 || offset > this.length) errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
+            if (!isShortcut) {
+                if (!Number.isInteger(offset)) errOutOfRange('offset', 'an integer', offset)
+                if (offset < 0 || offset > this.length) errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
+            } else {
+                offset = Math.trunc(offset)
+                if (offset < 0) {
+                    const err: any = new RangeError(useIndexOutOfRange ? 'Index out of range' : '"offset" is outside of buffer bounds')
+                    err.code = useIndexOutOfRange ? 'ERR_OUT_OF_RANGE' : 'ERR_BUFFER_OUT_OF_BOUNDS'
+                    throw err
+                }
+                if (offset > this.length) {
+                    const err: any = new RangeError('"offset" is outside of buffer bounds')
+                    err.code = 'ERR_BUFFER_OUT_OF_BOUNDS'
+                    throw err
+                }
+            }
             if (length === undefined) {
                 length = this.length - offset
                 if (encoding === undefined) encoding = 'utf8'
-            } else if (typeof length === 'string') {
+            } else if (!isShortcut && typeof length === 'string') {
                 encoding = length
                 length = this.length - offset
             } else {
                 validateNumber(length, 'length')
-                if (!Number.isInteger(length)) errOutOfRange('length', 'an integer', length)
-                if (length < 0 || length > this.length) errOutOfRange('length', `>= 0 && <= ${this.length}`, length)
+                if (!isShortcut) {
+                    if (!Number.isInteger(length)) errOutOfRange('length', 'an integer', length)
+                    if (length < 0 || length > this.length) errOutOfRange('length', `>= 0 && <= ${this.length}`, length)
+                } else {
+                    length = Math.trunc(length)
+                    if (length < 0) {
+                        const err: any = new RangeError(useIndexOutOfRange ? 'Index out of range' : '"length" is outside of buffer bounds')
+                        err.code = useIndexOutOfRange ? 'ERR_OUT_OF_RANGE' : 'ERR_BUFFER_OUT_OF_BOUNDS'
+                        throw err
+                    }
+                }
                 if (encoding === undefined) encoding = 'utf8'
             }
         }
@@ -442,6 +486,20 @@ export class Buffer extends Uint8Array {
         }
 
         if (length === 0) return 0
+        if (enc === 'utf8') {
+            let byteCount = 0
+            let cutIdx = 0
+            for (let i = 0; i < string.length; ) {
+                const cp = string.codePointAt(i)!
+                const charLen = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+                if (byteCount + charLen > length) break
+                byteCount += charLen
+                i += cp > 0xffff ? 2 : 1
+                cutIdx = i
+            }
+            if (cutIdx === 0) return 0
+            if (cutIdx < string.length) string = string.slice(0, cutIdx)
+        }
         return getNative().write(this.buffer as ArrayBuffer, string, this.byteOffset + (offset as number), length as number, enc)
     }
 
@@ -563,8 +621,8 @@ export class Buffer extends Uint8Array {
         end = Number(end)
         if (Number.isNaN(offset)) offset = 0
         if (Number.isNaN(end)) end = 0
-        if (offset < 0 || offset > this.length) {
-            errOutOfRange('offset', `>= 0 && <= ${this.length}`, offset)
+        if (offset < 0 || offset > 9007199254740991) {
+            errOutOfRange('offset', '>= 0 && <= 9007199254740991', offset)
         }
         if (end < 0 || end > this.length) {
             errOutOfRange('end', `>= 0 && <= ${this.length}`, end)
@@ -613,11 +671,11 @@ export class Buffer extends Uint8Array {
             errInvalidArgType('target', 'an instance of Buffer or Uint8Array', target)
         }
         if (targetStart === undefined) targetStart = 0
-        else if (targetStart < 0 || targetStart > target.length) errOutOfRange('targetStart', `>= 0 && <= ${target.length}`, targetStart)
+        else if (targetStart < 0 || targetStart > 9007199254740991) errOutOfRange('targetStart', '>= 0 && <= 9007199254740991', targetStart)
         if (targetEnd === undefined) targetEnd = target.length
         else if (targetEnd < 0 || targetEnd > target.length) errOutOfRange('targetEnd', `>= 0 && <= ${target.length}`, targetEnd)
         if (sourceStart === undefined) sourceStart = 0
-        else if (sourceStart < 0 || sourceStart > this.length) errOutOfRange('sourceStart', `>= 0 && <= ${this.length}`, sourceStart)
+        else if (sourceStart < 0 || sourceStart > 9007199254740991) errOutOfRange('sourceStart', '>= 0 && <= 9007199254740991', sourceStart)
         if (sourceEnd === undefined) sourceEnd = this.length
         else if (sourceEnd < 0 || sourceEnd > this.length) errOutOfRange('sourceEnd', `>= 0 && <= ${this.length}`, sourceEnd)
 
@@ -1021,13 +1079,13 @@ export class Buffer extends Uint8Array {
     base64urlSlice(start?: number, end?: number): string { return this._sliceEncoding('base64url', start, end) }
     ucs2Slice(start?: number, end?: number): string { return this._sliceEncoding('ucs2', start, end) }
 
-    utf8Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'utf8') }
-    asciiWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'ascii') }
-    latin1Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'latin1') }
-    hexWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'hex') }
-    base64Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'base64') }
-    base64urlWrite(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'base64url') }
-    ucs2Write(string: string, offset?: number, length?: number): number { return this.write(string, offset, length, 'ucs2') }
+    utf8Write(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'utf8', true) }
+    asciiWrite(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'ascii', true) }
+    latin1Write(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'latin1', true) }
+    hexWrite(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'hex', true) }
+    base64Write(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'base64', true) }
+    base64urlWrite(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'base64url', true) }
+    ucs2Write(string: string, offset?: any, length?: any): number { return this._writeImpl(string, offset === undefined ? 0 : Number(offset), length === undefined ? undefined : Number(length), 'ucs2', true) }
 
     // ================== Lowercase Uint Aliases (Node.js) ==================
 
@@ -1059,14 +1117,18 @@ export class Buffer extends Uint8Array {
     }
 
     inspect(): string {
+        const selfLen = this.length
+        if (typeof this.hexSlice !== 'function') {
+            throw new TypeError('this.hexSlice is not a function')
+        }
         let str = ''
         const max = 50 // Default max bytes to inspect
-        const len = Math.min(this.length, max)
+        const len = Math.min(selfLen, max)
         for (let i = 0; i < len; i++) {
             if (i > 0) str += ' '
             str += this[i].toString(16).padStart(2, '0')
         }
-        if (this.length > max) str += ' ... ' + (this.length - max) + ' more bytes'
+        if (selfLen > max) str += ' ... ' + (selfLen - max) + ' more bytes'
         return '<Buffer ' + str + '>'
     }
 
@@ -1191,7 +1253,7 @@ export class Buffer extends Uint8Array {
         if (targetStart === undefined) targetStart = 0
         else if (targetStart < 0) errOutOfRange('targetStart', '>= 0', targetStart)
         if (sourceStart === undefined) sourceStart = 0
-        else if (sourceStart < 0) errOutOfRange('sourceStart', '>= 0', sourceStart)
+        else if (sourceStart < 0) errOutOfRange('sourceStart', `>= 0 && <= ${this.length}`, sourceStart)
         if (sourceEnd === undefined) sourceEnd = this.length
         else if (sourceEnd < 0) errOutOfRange('sourceEnd', '>= 0', sourceEnd)
 
@@ -1207,6 +1269,25 @@ export class Buffer extends Uint8Array {
         target.set(this.subarray(sourceStart, sourceStart + len), targetStart)
         return len
     }
+}
+
+export type Buffer = BufferImpl
+export const Buffer: typeof BufferImpl = new Proxy(BufferImpl, {
+    apply(target, _thisArg, args) {
+        return new (target as any)(...args)
+    },
+})
+
+;(Buffer.prototype as any).constructor = Buffer
+;(Buffer.prototype as any).toLocaleString = Buffer.prototype.toString
+Buffer.prototype.readBigUint64BE = Buffer.prototype.readBigUInt64BE
+Buffer.prototype.readBigUint64LE = Buffer.prototype.readBigUInt64LE
+Buffer.prototype.writeBigUint64BE = Buffer.prototype.writeBigUInt64BE
+Buffer.prototype.writeBigUint64LE = Buffer.prototype.writeBigUInt64LE
+
+const kIsEncodingSymbol = Symbol('kIsEncodingSymbol')
+;(Buffer as any)[kIsEncodingSymbol] = function isEncoding(encoding: any): boolean {
+    return Buffer.isEncoding(encoding)
 }
 
 // ── Align static method enumerability with Node ────────────────────────────
