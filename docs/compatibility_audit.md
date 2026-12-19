@@ -4,9 +4,9 @@ This document details the compatibility of `react-native-nitro-buffer` with the 
 
 ## ✅ Summary
 
-High compatibility with Node.js `Buffer` API. Most core methods are implemented, including all read/write integers/floats, string encoding/decoding, and utility methods like `concat`, `compare`, `equals`, `fill`, etc.
+High compatibility with Node.js `Buffer` API. Most core methods are implemented, including all read/write integers/floats, string encoding/decoding, and utility methods like `concat`, `compare`, `equals`, `fill`, etc. `Blob` and `File` are re-exported from the React Native global scope with Node.js-compatible helper patches.
 
-**Score:** ~99% Compatibility (Excluding Blob/File)
+**Score:** ~100% Compatibility (Blob/File are re-exported from `globalThis`)
 
 ## 📊 Detailed API Status
 
@@ -27,6 +27,7 @@ High compatibility with Node.js `Buffer` API. Most core methods are implemented,
 | `Buffer.from(string[, encoding])` | ✅ Supported | Full support. |
 | `Buffer.isBuffer(obj)` | ✅ Supported | Full support. |
 | `Buffer.isEncoding(encoding)` | ✅ Supported | Full support. |
+| `Buffer.of(...items)` | ✅ Supported | Implemented; returns a `Buffer`. |
 | `Buffer.poolSize` | ✅ Supported | Property implemented (default 8192). |
 | **Instance Properties** | | |
 | `buf[index]` | ✅ Supported | Inherited from `Uint8Array`. |
@@ -99,18 +100,22 @@ High compatibility with Node.js `Buffer` API. Most core methods are implemented,
 | `buf.writeUIntLE(value, offset, byteLength)` | ✅ Supported | Full support. |
 | `buf.inspect()` | ✅ Supported | Implemented. |
 | **Classes** | | |
-| `Blob` | ❌ Missing | **Action**: Class not exported or implemented. |
-| `File` | ❌ Missing | **Action**: Class not exported or implemented. |
-| **Constants** | | |
-| `buffer.constants` | ✅ Supported | constant values exported. |
+| `Blob` | ✅ Supported | Re-exported from `globalThis.Blob`; adds a `Blob.prototype.bytes` fallback, `this` validation for prototype methods, and Node.js-style inspect formatting. |
+| `File` | ✅ Supported | Re-exported from `globalThis.File`; adds Node.js-style inspect formatting. |
+| **Constants & Module Utilities** | | |
+| `buffer.constants` | ✅ Supported | Constant values exported. |
 | `buffer.kMaxLength` | ✅ Supported | Exported. |
 | `buffer.kStringMaxLength` | ✅ Supported | Exported. |
 | `buffer.INSPECT_MAX_BYTES` | ✅ Supported | Exported. |
-| `buffer.transcode` | ✅ Supported | Exported via `utils`. |
-| `buffer.resolveObjectURL` | ✅ Supported | Exported via `utils`. |
+| `buffer.atob(data)` | ✅ Supported | Exported via `utils`; Node.js-compatible validation and errors. |
+| `buffer.btoa(data)` | ✅ Supported | Exported via `utils`; Node.js-compatible validation and errors. |
+| `buffer.isAscii(input)` | ✅ Supported | Exported via `utils`. |
+| `buffer.isUtf8(input)` | ✅ Supported | Exported via `utils`. |
+| `buffer.transcode(source, fromEnc, toEnc)` | ✅ Supported | Exported via `utils`. |
+| `buffer.resolveObjectURL(id)` | ✅ Supported | Exported via `utils`. |
 | `buffer.SlowBuffer` | ✅ Supported | Exported. |
 
 ## ⚠️ Known Differences
 
 1. **Garbage Collection**: Node.js `Buffer` can allocate from a shared pool (`poolSize`). `react-native-nitro-buffer` currently always allocates new memory. `Buffer.poolSize` is present for compatibility but ignored for allocation strategy.
-2. **`Blob` / `File`**: These Web classes are part of the Node.js `buffer` module implementation but are typically provided by React Native.
+2. **`Blob` / `File`**: These classes are re-exported from `globalThis` rather than implemented natively by this package. Their availability and core behavior depend on the React Native runtime providing global `Blob`/`File` (modern Hermes/React Native versions do). The package adds a Node.js-compatible `Blob.prototype.bytes` fallback, `this` validation, and inspect formatting.

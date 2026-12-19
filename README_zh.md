@@ -30,7 +30,7 @@
 | `alloc(1MB)` | 0.05ms | **0.02ms** | 0.33x |
 
 *> 基准测试基于 1MB Buffer 操作，取 50 次迭代平均值。*
-*> 测试版本：`react-native-nitro-buffer` v0.3.0 vs `@craftzdog/react-native-buffer` v6.1.2 (底层依赖 `react-native-quick-base64` v3.0.1)，运行于 React Native 0.81.6 (New Architecture)。*
+*> 基准测试使用版本：`react-native-nitro-buffer` v0.3.0 vs `@craftzdog/react-native-buffer` v6.1.2 (底层依赖 `react-native-quick-base64` v3.0.1)，运行于 React Native 0.81.6 (New Architecture)。*
 
 > [!NOTE]
 > **关于 `alloc` 性能**: `alloc` 时间上的微小差异 (~0.3ms) 是由于初始化 ES6 Class 结构 (`Object.setPrototypeOf`) 带来的开销，这相比于函数式混入 (functional mixin) 提供了更清晰和安全的类型继承模型。与实际 Buffer 操作中获得的约 **3x - 700x** 巨大性能提升相比，这一一次性的初始化成本可以忽略不计。
@@ -91,11 +91,13 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
 *   `Buffer.alloc(size, fill, encoding)`
 *   `Buffer.allocUnsafe(size)`
 *   `Buffer.allocUnsafeSlow(size)` / `SlowBuffer(size)`
-*   `Buffer.from(array|string|buffer)`
+*   `Buffer.from(array|arrayBuffer|buffer|string|object, ...)`
+*   `Buffer.of(...items)`
 *   `Buffer.byteLength(string, encoding)`
 *   `Buffer.isBuffer(obj)`
 *   `Buffer.compare(buf1, buf2)`
 *   `Buffer.concat(list, totalLength)`
+*   `Buffer.copyBytesFrom(view, offset, length)`
 *   `Buffer.isEncoding(encoding)`
 *   `Buffer.poolSize`
 
@@ -116,10 +118,22 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
     *   `write(string, offset, length, encoding)`
     *   `toString(encoding, start, end)`
     *   `compare(target, ...)`
+    *   `equals(otherBuffer)`
     *   `copy(target, ...)`
     *   `slice(start, end)` (返回视图，类似于 Node.js `subarray`)
+    *   `subarray(start, end)` (返回 `Buffer` 视图)
     *   `swap16()`, `swap32()`, `swap64()`
     *   `toJSON()`
+    *   `inspect()`
+
+### 模块导出 (Module Exports)
+*   `atob(data)`, `btoa(data)`
+*   `isAscii(input)`, `isUtf8(input)`
+*   `transcode(source, fromEnc, toEnc)`
+*   `resolveObjectURL(id)`
+*   `constants`, `kMaxLength`, `kStringMaxLength`, `INSPECT_MAX_BYTES`
+*   `SlowBuffer(length)`
+*   `Blob`, `File`（从 React Native `globalThis` Web API 重新导出，并补充 `Blob.prototype.bytes`、inspect 格式化等 Node.js 兼容辅助行为）
 
 ## 🔄 互操作性 (Interoperability)
 
@@ -138,20 +152,19 @@ buf2.writeUInt8(0x12, 0); // (注意：可通过标准 Uint8Array API 使用类�
 ## ⚠️ 兼容性说明
 
 ### Node.js v22 错误码与参数校验
-`react-native-nitro-buffer` 已对齐 **Node.js v22** 的参数校验与错误码规范，在 `read*`/`write*`、`alloc*`、`from`、`concat`、`compare`、`copy`、`fill`、`toString`、`indexOf`/`lastIndexOf` 及 `swap16`/`32`/`64` 等方法中抛出标准的 `ERR_INVALID_ARG_TYPE`、`ERR_OUT_OF_RANGE`、`ERR_BUFFER_OUT_OF_BOUNDS` 与 `ERR_INVALID_ARG_VALUE` 错误；同时在 **Hermes** 环境下安全保护静态属性重配置。
+`react-native-nitro-buffer` 已对齐 **Node.js v22** 的参数校验与错误码规范，在 `read*`/`write*`、`alloc*`、`from`、`concat`、`compare`、`copy`、`fill`、`toString`、`write`、`indexOf`/`lastIndexOf`、`swap16`/`32`/`64` 及 `SlowBuffer` 等方法中抛出标准的 `ERR_INVALID_ARG_TYPE`、`ERR_OUT_OF_RANGE`、`ERR_BUFFER_OUT_OF_BOUNDS`、`ERR_INVALID_ARG_VALUE` 与 `ERR_UNKNOWN_ENCODING` 错误；同时在 **Hermes** 环境下安全保护静态属性重配置。
 
-### `toString('ascii')` 行为差异
+### `toString('ascii')` 行为
 
-当解码包含非 ASCII 字节 (0x80-0xFF) 的二进制数据时，`react-native-nitro-buffer` 遵循 **Node.js 标准**，使用 Unicode 替换字符 (`U+FFFD`，显示为 `�`) 替换无效字节。
+Node.js 将 `'ascii'` 视为历史遗留编码：编码字符串时行为与 `'latin1'` 相同；解码 `Buffer` 时会先屏蔽每个字节的最高位（`byte & 0x7F`），再转换为字符。`react-native-nitro-buffer` 严格遵循这一行为，而不会将大于 `0x7F` 的字节替换为 `U+FFFD`。
 
 ```javascript
-const buf = Buffer.from([0x48, 0x69, 0x80, 0xFF, 0x21]); // "Hi" + 无效字节 + "!"
+const buf = Buffer.from([0x48, 0x69, 0x80, 0xFF, 0x21]); // "Hi" + 高位字节 + "!"
 buf.toString('ascii');
-// Nitro (Node.js 兼容): "Hi��!" (length: 5)
-// @craftzdog/react-native-buffer: "Hi!" (length: 5) - 错误地丢弃了无效字节
+// Node.js 与 Nitro: "Hi\u0000\u007f!" (length: 5)
 ```
 
-这确保了在处理包含混合文本和二进制数据的二进制协议（如包含音频流的微软 TTS WebSocket 消息）时与 Node.js 行为一致。
+注意：`toString('utf8')` 仍会按照 Node.js 的行为，将非法的 UTF-8 字节序列替换为 Unicode 替换字符 (`U+FFFD`)。
 
 ## 📄 许可
 

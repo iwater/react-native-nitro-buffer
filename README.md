@@ -30,7 +30,7 @@ A high-performance, Node.js compatible `Buffer` implementation for React Native,
 | `alloc(1MB)` | 0.05ms | **0.02ms** | 0.33x |
 
 *> Benchmarks averaged over 50 iterations on 1MB Buffer operations.*
-*> Tested versions: `react-native-nitro-buffer` v0.3.0 vs `@craftzdog/react-native-buffer` v6.1.2 (with `react-native-quick-base64` v3.0.1) on React Native 0.81.6 (New Architecture).*
+*> Benchmark run with `react-native-nitro-buffer` v0.3.0 vs `@craftzdog/react-native-buffer` v6.1.2 (with `react-native-quick-base64` v3.0.1) on React Native 0.81.6 (New Architecture).*
 
 > [!NOTE]
 > **About `alloc` Performance**: The slight difference in allocation time (~0.3ms) is due to the overhead of initializing the ES6 Class structure (`Object.setPrototypeOf`), which provides a cleaner and safer type inheritance model compared to the functional mixin approach. This one-time initialization cost is negligible compared to the massive **3x - 700x** performance gains in actual Buffer operations.
@@ -91,11 +91,13 @@ This library achieves **100% API compatibility** with Node.js `Buffer`.
 *   `Buffer.alloc(size, fill, encoding)`
 *   `Buffer.allocUnsafe(size)`
 *   `Buffer.allocUnsafeSlow(size)` / `SlowBuffer(size)`
-*   `Buffer.from(array|string|buffer)`
+*   `Buffer.from(array|arrayBuffer|buffer|string|object, ...)`
+*   `Buffer.of(...items)`
 *   `Buffer.byteLength(string, encoding)`
 *   `Buffer.isBuffer(obj)`
 *   `Buffer.compare(buf1, buf2)`
 *   `Buffer.concat(list, totalLength)`
+*   `Buffer.copyBytesFrom(view, offset, length)`
 *   `Buffer.isEncoding(encoding)`
 *   `Buffer.poolSize`
 
@@ -116,10 +118,22 @@ This library achieves **100% API compatibility** with Node.js `Buffer`.
     *   `write(string, offset, length, encoding)`
     *   `toString(encoding, start, end)`
     *   `compare(target, ...)`
+    *   `equals(otherBuffer)`
     *   `copy(target, ...)`
     *   `slice(start, end)` (Returns a view, similar to Node.js `subarray`)
+    *   `subarray(start, end)` (Returns a `Buffer` view)
     *   `swap16()`, `swap32()`, `swap64()`
     *   `toJSON()`
+    *   `inspect()`
+
+### Module Exports
+*   `atob(data)`, `btoa(data)`
+*   `isAscii(input)`, `isUtf8(input)`
+*   `transcode(source, fromEnc, toEnc)`
+*   `resolveObjectURL(id)`
+*   `constants`, `kMaxLength`, `kStringMaxLength`, `INSPECT_MAX_BYTES`
+*   `SlowBuffer(length)`
+*   `Blob`, `File` (re-exported from the React Native `globalThis` Web APIs, with Node.js-compatible helpers such as `Blob.prototype.bytes` and inspect formatting)
 
 ## 🔄 Interoperability
 
@@ -138,20 +152,19 @@ This library achieves **100% API compatibility** with Node.js `Buffer`.
 ## ⚠️ Compatibility Notes
 
 ### Node.js v22 Error Codes & Validation
-`react-native-nitro-buffer` aligns argument validation and error codes with **Node.js v22**, throwing standard `ERR_INVALID_ARG_TYPE`, `ERR_OUT_OF_RANGE`, `ERR_BUFFER_OUT_OF_BOUNDS`, and `ERR_INVALID_ARG_VALUE` errors across `read*`/`write*`, `alloc*`, `from`, `concat`, `compare`, `copy`, `fill`, `toString`, `indexOf`/`lastIndexOf`, and `swap16`/`32`/`64`. It also safely guards static property reconfiguration on **Hermes**.
+`react-native-nitro-buffer` aligns argument validation and error codes with **Node.js v22**, throwing standard `ERR_INVALID_ARG_TYPE`, `ERR_OUT_OF_RANGE`, `ERR_BUFFER_OUT_OF_BOUNDS`, `ERR_INVALID_ARG_VALUE`, and `ERR_UNKNOWN_ENCODING` errors across `read*`/`write*`, `alloc*`, `from`, `concat`, `compare`, `copy`, `fill`, `toString`, `write`, `indexOf`/`lastIndexOf`, `swap16`/`32`/`64`, and `SlowBuffer`. It also safely guards static property reconfiguration on **Hermes**.
 
 ### `toString('ascii')` Behavior
 
-When decoding binary data with non-ASCII bytes (0x80-0xFF), `react-native-nitro-buffer` follows the **Node.js standard** by replacing invalid bytes with the Unicode replacement character (`U+FFFD`, displayed as `�`).
+Node.js treats `'ascii'` as a legacy encoding: when encoding a string to bytes it behaves like `'latin1'`, and when decoding a `Buffer` it masks off the highest bit of each byte (`byte & 0x7F`) before converting it to a character. `react-native-nitro-buffer` follows this behavior exactly instead of substituting `U+FFFD` for bytes above `0x7F`.
 
 ```javascript
-const buf = Buffer.from([0x48, 0x69, 0x80, 0xFF, 0x21]); // "Hi" + invalid bytes + "!"
+const buf = Buffer.from([0x48, 0x69, 0x80, 0xFF, 0x21]); // "Hi" + high-bit bytes + "!"
 buf.toString('ascii');
-// Nitro (Node.js compatible): "Hi��!" (length: 5)
-// @craftzdog/react-native-buffer: "Hi!" (length: 5) - incorrectly drops invalid bytes
+// Node.js and Nitro: "Hi\u0000\u007f!" (length: 5)
 ```
 
-This ensures consistent behavior with Node.js when handling binary protocols like WebSocket messages containing mixed text and binary data (e.g., Microsoft TTS audio streams).
+Note that `toString('utf8')` still replaces malformed UTF-8 byte sequences with the Unicode replacement character (`U+FFFD`), matching Node.js.
 
 ## 📄 License
 
